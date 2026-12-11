@@ -5,6 +5,9 @@ import plotly.graph_objects as go
 import polars as pl
 import yfinance as yf
 
+BASE = Path(__file__).parent
+FUND_DIR = BASE / "fund_data"
+
 
 def get_data_frame(
     code: str,
@@ -44,10 +47,49 @@ def get_data_frame(
     )
 
 
-def fetch_and_draw(symbols: list[str]):
+def get_fund_frame(
+    name: str,
+    start: str = "1970-01-01",
+    end: str = datetime.now().strftime("%Y-%m-%d"),
+) -> pl.LazyFrame:
+    """Load a fund NAV CSV from fund_data/ as Date / Close / Volume."""
+    file_name = FUND_DIR / f"{name}_nav.csv"
+    if not file_name.is_file():
+        raise FileNotFoundError(f"Unable to find fund NAV file: {file_name}")
+
+    start_date = datetime.strptime(start, "%Y-%m-%d").date()
+    end_date = datetime.strptime(end, "%Y-%m-%d").date()
+
+    return (
+        pl.scan_csv(file_name, try_parse_dates=True)
+        .select(
+            pl.col("date").alias("Date"),
+            pl.col("nav").alias("Close"),
+            pl.lit(0).alias("Volume"),
+        )
+        .filter(pl.col("Date").is_between(start_date, end_date))
+    )
+
+
+def fetch_and_draw(symbols: list[str], funds: list[str] | None = None):
+    funds = funds or []
+    targets = symbols + funds
     stocks = [
-        (stock_id, get_data_frame(stock_id + ".TW", start="2021-01-01"))
+        (
+            stock_id,
+            get_data_frame(
+                stock_id + ".TW",
+            ),
+        )
         for stock_id in symbols
+    ] + [
+        (
+            fund,
+            get_fund_frame(
+                fund,
+            ),
+        )
+        for fund in funds
     ]
 
     common_start = max(
@@ -58,7 +100,10 @@ def fetch_and_draw(symbols: list[str]):
     lf: pl.LazyFrame | None = None
     for target, stock_lf in stocks:
         s = (
-            stock_lf.filter(pl.col("Date").cast(pl.Date) >= common_start)
+            stock_lf.filter(
+                (pl.col("Date").cast(pl.Date) >= common_start)
+                & pl.col("Close").is_not_null()
+            )
             .select(
                 pl.col("Date").cast(pl.Date).alias("date"),
                 pl.col("Close").alias(target),
@@ -76,10 +121,12 @@ def fetch_and_draw(symbols: list[str]):
         .with_columns(
             [
                 expr
-                for target in symbols
+                for target in targets
                 for expr in (
                     (
-                        (pl.col(target) - pl.col(target).first()) / pl.col(target) * 100
+                        (pl.col(target) - pl.col(target).first())
+                        / pl.col(target).first()
+                        * 100
                     ).alias(target + "_index"),
                 )
             ],
@@ -89,7 +136,7 @@ def fetch_and_draw(symbols: list[str]):
 
     fig = go.Figure()
 
-    for symbol in symbols:
+    for symbol in targets:
         fig.add_trace(
             go.Scatter(
                 x=df["date"], y=df[f"{symbol}_index"], name=symbol, legendgroup=symbol
@@ -101,8 +148,9 @@ def fetch_and_draw(symbols: list[str]):
 
 
 def main():
-    stock_ids = ["0050", "00878"]
-    fetch_and_draw(stock_ids)
+    stock_ids = ["0050"]
+    fund_ids = ["allianz"]
+    fetch_and_draw(stock_ids, fund_ids)
 
 
 if __name__ == "__main__":
